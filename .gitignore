@@ -1,0 +1,20 @@
+# Environment & secrets
+.env
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node / Frontend
+web/node_modules/
+web/dist/
+
+# Uploaded runtime files
+api/uploads/*
+!api/uploads/.gitkeep
+
+# OS / Editor
+.DS_Store
+Thumbs.db

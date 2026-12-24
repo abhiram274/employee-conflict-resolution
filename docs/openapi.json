@@ -1,0 +1,1027 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Agentic HR Conflict Resolution System API",
+    "description": "Backend API powering the Agentic HR Intake, Retrieval, and Arbitration System.",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Health Check",
+        "description": "Health check endpoint: queries PostgreSQL database and reports connection status.\nReturns: {\"status\": \"ok\", \"db\": true}",
+        "operationId": "health_check_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "tags": [
+          "Auth & RBAC"
+        ],
+        "summary": "Login",
+        "description": "Authenticate an employee / HR reviewer / HR leadership user and issue a signed JWT.",
+        "operationId": "login_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "tags": [
+          "Auth & RBAC"
+        ],
+        "summary": "Get Me",
+        "description": "Return the currently authenticated user's identity and RBAC role.",
+        "operationId": "get_me_auth_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/auth/demo-users": {
+      "get": {
+        "tags": [
+          "Auth & RBAC"
+        ],
+        "summary": "List Demo Users",
+        "description": "Returns non-sensitive demo account personas for the login selector\ncovering all three roles (employee, hr_reviewer, hr_leadership).",
+        "operationId": "list_demo_users_auth_demo_users_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/policy/search": {
+      "get": {
+        "tags": [
+          "Policy"
+        ],
+        "summary": "Search Policy Endpoint",
+        "description": "Vector search across active policy handbook using 384-dimensional cosine similarity.\nFilters out low-relevance noise below min_score and attaches High/Medium/Low classification.",
+        "operationId": "search_policy_endpoint_policy_search_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Query situation to search in active policies",
+              "title": "Q"
+            },
+            "description": "Query situation to search in active policies"
+          },
+          {
+            "name": "k",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "description": "Number of policy chunks to retrieve",
+              "default": 5,
+              "title": "K"
+            },
+            "description": "Number of policy chunks to retrieve"
+          },
+          {
+            "name": "min_score",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional minimum similarity threshold (defaults to configured POLICY_MIN_SIMILARITY_THRESHOLD)",
+              "title": "Min Score"
+            },
+            "description": "Optional minimum similarity threshold (defaults to configured POLICY_MIN_SIMILARITY_THRESHOLD)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/policy/versions": {
+      "get": {
+        "tags": [
+          "Policy"
+        ],
+        "summary": "List Policy Versions",
+        "description": "Lists all ingested policy versions and their active statuses.",
+        "operationId": "list_policy_versions_policy_versions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/policy/upload": {
+      "post": {
+        "tags": [
+          "Policy"
+        ],
+        "summary": "Upload Policy Document",
+        "description": "Uploads and ingests a PDF, DOCX, or TXT policy document (stdlib multipart fallback).",
+        "operationId": "upload_policy_document_policy_upload_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/chat/audit-review": {
+      "post": {
+        "tags": [
+          "Chat & Intake"
+        ],
+        "summary": "Request Human Review",
+        "description": "Audit log endpoint triggered when an employee requests human review of an ineligible verdict.\nInserts an append-only row into ticket_events.",
+        "operationId": "request_human_review_chat_audit_review_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HumanReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/chat/upload-evidence": {
+      "post": {
+        "tags": [
+          "Chat & Intake"
+        ],
+        "summary": "Upload Evidence File",
+        "operationId": "upload_evidence_file_chat_upload_evidence_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/tickets": {
+      "get": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "List Tickets",
+        "description": "RBAC-enforced ticket listing:\n- employee -> only their own tickets\n- hr_reviewer -> all tickets, sorted by severity (severe -> moderate -> minor) then oldest age\n- hr_leadership -> FORBIDDEN (403)",
+        "operationId": "list_tickets_tickets_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "queue",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Filter: 'pending' or 'all'",
+              "default": "all",
+              "title": "Queue"
+            },
+            "description": "Filter: 'pending' or 'all'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tickets/escalation-sweep": {
+      "post": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "Trigger Escalation Sweep",
+        "description": "Run the idempotent SLA breach escalation sweep immediately (same logic as 5-min APScheduler job).",
+        "operationId": "trigger_escalation_sweep_tickets_escalation_sweep_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/tickets/{ticket_id}": {
+      "get": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "Get Ticket Detail",
+        "description": "Full ticket detail view ordered for thoughtful HR review (reasoning before conclusion):\n1. employee_words (original statement / transcript)\n2. extracted_facts\n3. cited_clauses (full policy clause text)\n4. severity + rationale + aggravating_factors\n5. evidence checklist + files\n6. linked_prior_cases + pattern alerts\n7. recommendation (clearly marked RECOMMENDATION ONLY) + hr_decisions",
+        "operationId": "get_ticket_detail_tickets__ticket_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tickets/{ticket_id}/files/{file_id}": {
+      "get": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "Download Evidence File",
+        "description": "Download an uploaded evidence attachment for a ticket (RBAC enforced).",
+        "operationId": "download_evidence_file_tickets__ticket_id__files__file_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ticket Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "File Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tickets/{ticket_id}/audit": {
+      "get": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "Get Ticket Audit Trail",
+        "description": "Return full ordered append-only audit trail for a ticket, including policy_version_id\nand handbook metadata so past decisions can be re-examined against the governing version.",
+        "operationId": "get_ticket_audit_trail_tickets__ticket_id__audit_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ticket Id"
+            }
+          },
+          {
+            "name": "redacted",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "When true, strip PII using redact(record, 'strict')",
+              "default": false,
+              "title": "Redacted"
+            },
+            "description": "When true, strip PII using redact(record, 'strict')"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/conversations/{conversation_id}": {
+      "get": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "Get Conversation",
+        "description": "RBAC-enforced conversation retrieval:\n- employee -> only their own conversations\n- hr_reviewer -> all conversations\n- hr_leadership -> FORBIDDEN (403)",
+        "operationId": "get_conversation_conversations__conversation_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tickets/{ticket_id}/decision": {
+      "post": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "Submit Hr Decision",
+        "description": "Record an HR reviewer's approve | modify | reject decision in hr_decisions.",
+        "operationId": "submit_hr_decision_tickets__ticket_id__decision_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HRDecisionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tickets/{ticket_id}/resolve": {
+      "post": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "Resolve Ticket",
+        "description": "Resolve a ticket. Enforces the Human Gate in the service/DB layer:\nreturns 409 Conflict unless a matching hr_decisions row exists.",
+        "operationId": "resolve_ticket_tickets__ticket_id__resolve_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ResolveTicketRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tickets/{ticket_id}/actions": {
+      "post": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "Execute Ticket Action",
+        "description": "Downstream HR action endpoint (e.g., schedule mediation / assign investigator).\nAlso gated by verify_hr_decision_exists -> 409 if no hr_decisions row exists.",
+        "operationId": "execute_ticket_action_tickets__ticket_id__actions_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownstreamActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/analytics/summary": {
+      "get": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "Analytics Summary",
+        "description": "Aggregate-only analytics endpoint for hr_leadership and hr_reviewer.\nReads strictly through load_redacted_ticket_store() so no unredacted PII\never enters analytics outputs.",
+        "operationId": "analytics_summary_analytics_summary_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/analytics/dashboard": {
+      "get": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "Leadership Dashboard",
+        "description": "Phase 6 Leadership Dashboard dataset (Recharts):\n- Conflict hotspots (count by department)\n- Average resolution time by severity\n- Escalation rate over time\n- Category distribution\n- Redacted case histories for audit trail export\nEvery record passes through redact(..., level='strict'). Inaccessible to employee role (403).",
+        "operationId": "leadership_dashboard_analytics_dashboard_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/analytics/bias-report": {
+      "get": {
+        "tags": [
+          "Tickets, HR Queue & Analytics"
+        ],
+        "summary": "Analytics Bias Report",
+        "description": "Run the Phase 6 bias-monitoring pass on anonymised closed tickets.",
+        "operationId": "analytics_bias_report_analytics_bias_report_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/": {
+      "get": {
+        "summary": "Root",
+        "operationId": "root__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "DownstreamActionRequest": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "details": {
+            "type": "string",
+            "title": "Details",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "title": "DownstreamActionRequest"
+      },
+      "HRDecisionRequest": {
+        "properties": {
+          "decision": {
+            "type": "string",
+            "title": "Decision"
+          },
+          "notes": {
+            "type": "string",
+            "title": "Notes",
+            "default": ""
+          },
+          "modified_recommendation": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified Recommendation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "title": "HRDecisionRequest"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HumanReviewRequest": {
+        "properties": {
+          "employee_id": {
+            "type": "string",
+            "title": "Employee Id"
+          },
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "default": "Employee requested human review of automated ineligibility determination."
+          }
+        },
+        "type": "object",
+        "required": [
+          "employee_id",
+          "conversation_id"
+        ],
+        "title": "HumanReviewRequest"
+      },
+      "LoginRequest": {
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "title": "Identifier"
+          },
+          "password": {
+            "type": "string",
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "identifier",
+          "password"
+        ],
+        "title": "LoginRequest"
+      },
+      "ResolveTicketRequest": {
+        "properties": {
+          "resolution_notes": {
+            "type": "string",
+            "title": "Resolution Notes",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "ResolveTicketRequest"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}
