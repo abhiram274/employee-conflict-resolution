@@ -102,8 +102,11 @@ class Conversation(Base):
     company_id = Column(String(64), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, default=DEFAULT_COMPANY_ID, index=True)
     employee_id = Column(String(64), nullable=False)
     ticket_id = Column(String(64), nullable=True)
+    title = Column(String(200), nullable=True)
+    draft_ticket = Column(JSONB, nullable=True)
     transcript = Column(JSONB, nullable=False, default=list)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
 class HRDecision(Base):

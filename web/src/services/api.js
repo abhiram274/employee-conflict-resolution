@@ -71,6 +71,30 @@ export async function login(email, password) {
   return data;
 }
 
+export async function requestPasswordReset(email) {
+  const res = await fetch(`${BASE_URL}/auth/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email })
+  });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'Failed to request password reset'));
+  }
+  return res.json();
+}
+
+export async function submitPasswordReset(token, newPassword) {
+  const res = await fetch(`${BASE_URL}/auth/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, new_password: newPassword })
+  });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'Failed to reset password'));
+  }
+  return res.json();
+}
+
 export async function adminFetchCompanies() {
   const res = await fetch(`${BASE_URL}/auth/admin/companies`, {
     headers: authHeaders()
@@ -385,6 +409,84 @@ export async function triggerEscalationSweep() {
   });
   if (!res.ok) {
     throw new Error(await parseError(res, 'Failed to run SLA escalation sweep'));
+  }
+  return res.json();
+}
+
+export async function fetchHumanReviewRequests() {
+  const res = await fetch(`${BASE_URL}/tickets/human-review-requests`, {
+    headers: authHeaders()
+  });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'Failed to load human review requests'));
+  }
+  return res.json();
+}
+
+export async function acknowledgeHumanReviewRequest(requestEventId, notes = '') {
+  const res = await fetch(
+    `${BASE_URL}/tickets/human-review-requests/${encodeURIComponent(requestEventId)}/acknowledge`,
+    {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ notes })
+    }
+  );
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'Failed to acknowledge appeal request'));
+  }
+  return res.json();
+}
+
+export async function fetchMyConversations() {
+  const res = await fetch(`${BASE_URL}/conversations`, {
+    headers: authHeaders()
+  });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'Failed to load conversations'));
+  }
+  return res.json();
+}
+
+export async function createConversation() {
+  const res = await fetch(`${BASE_URL}/conversations`, {
+    method: 'POST',
+    headers: authHeaders()
+  });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'Failed to create conversation'));
+  }
+  return res.json();
+}
+
+export async function fetchConversationById(conversationId) {
+  const res = await fetch(`${BASE_URL}/conversations/${encodeURIComponent(conversationId)}`, {
+    headers: authHeaders()
+  });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'Failed to load conversation'));
+  }
+  return res.json();
+}
+
+export async function deleteConversation(conversationId) {
+  const res = await fetch(`${BASE_URL}/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'DELETE',
+    headers: authHeaders()
+  });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'Failed to delete conversation'));
+  }
+  return res.json();
+}
+
+export async function submitConversationTicket(conversationId) {
+  const res = await fetch(`${BASE_URL}/conversations/${encodeURIComponent(conversationId)}/submit-ticket`, {
+    method: 'POST',
+    headers: authHeaders()
+  });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'Failed to submit HR ticket'));
   }
   return res.json();
 }

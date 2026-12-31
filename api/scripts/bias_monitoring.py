@@ -48,16 +48,17 @@ def _group_mean_severity(records: List[Dict[str, Any]], key: str) -> List[Dict[s
 async def generate_bias_monitoring_report(
     db: Optional[AsyncSession] = None,
     sample_limit: Optional[int] = None,
+    company_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Sample anonymised closed tickets through load_redacted_ticket_store() and
     render a Markdown bias-monitoring report grouped by department and tenure band.
     """
     if db is not None:
-        redacted_all = await load_redacted_ticket_store(db, level="strict")
+        redacted_all = await load_redacted_ticket_store(db, level="strict", company_id=company_id)
     else:
         async with AsyncSessionLocal() as session:
-            redacted_all = await load_redacted_ticket_store(session, level="strict")
+            redacted_all = await load_redacted_ticket_store(session, level="strict", company_id=company_id)
 
     closed = [r for r in redacted_all if (r.get("status") or "").lower() in CLOSED_STATUSES]
     if sample_limit is not None and sample_limit > 0:

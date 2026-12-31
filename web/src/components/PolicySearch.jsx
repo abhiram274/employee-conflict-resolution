@@ -1,13 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import {
   searchPolicy,
-  fetchPolicyVersions,
-  uploadPolicyDocument,
-  activatePolicyVersion,
-  deletePolicyVersion
+  uploadPolicyDocument
 } from '../services/api';
 import { getClassificationMeta, classifyScoreFallback } from '../utils/classification';
-import { Search, BookOpen, Upload, Layers, CheckCircle, FileText, AlertCircle, Trash2 } from 'lucide-react';
+import { Search, BookOpen, Upload, CheckCircle, FileText, AlertCircle } from 'lucide-react';
 
 export default function PolicySearch({ currentUser }) {
   const [query, setQuery] = useState('');
@@ -16,10 +13,7 @@ export default function PolicySearch({ currentUser }) {
   const [scoringConfig, setScoringConfig] = useState(null);
   const [loading, setLoading] = useState(false);
   const [searchError, setSearchError] = useState(null);
-  const [versions, setVersions] = useState([]);
-  const [loadingVersions, setLoadingVersions] = useState(false);
-  const [versionsError, setVersionsError] = useState(null);
-  
+
   // Upload modal state
   const [showUpload, setShowUpload] = useState(false);
   const [uploadFile, setUploadFile] = useState(null);
@@ -47,22 +41,8 @@ export default function PolicySearch({ currentUser }) {
     }
   };
 
-  const loadVersions = async () => {
-    setLoadingVersions(true);
-    setVersionsError(null);
-    try {
-      const v = await fetchPolicyVersions();
-      setVersions(v);
-    } catch (err) {
-      setVersionsError(err.message || 'Unable to load policy versions.');
-    } finally {
-      setLoadingVersions(false);
-    }
-  };
-
   useEffect(() => {
     handleSearch();
-    loadVersions();
   }, []);
 
   const handleUploadSubmit = async (e) => {
@@ -74,34 +54,11 @@ export default function PolicySearch({ currentUser }) {
     try {
       const res = await uploadPolicyDocument(uploadFile, uploadLabel);
       setUploadSummary(res.summary);
-      loadVersions();
       handleSearch();
     } catch (err) {
       setUploadError(err.message || 'Policy upload failed.');
     } finally {
       setUploadLoading(false);
-    }
-  };
-
-  const handleActivateVersion = async (versionId) => {
-    setVersionsError(null);
-    try {
-      await activatePolicyVersion(versionId);
-      await loadVersions();
-      await handleSearch();
-    } catch (err) {
-      setVersionsError(err.message || 'Unable to activate policy version.');
-    }
-  };
-
-  const handleDeleteVersion = async (versionId) => {
-    setVersionsError(null);
-    try {
-      await deletePolicyVersion(versionId);
-      await loadVersions();
-      await handleSearch();
-    } catch (err) {
-      setVersionsError(err.message || 'Unable to remove policy version.');
     }
   };
 
@@ -208,56 +165,6 @@ export default function PolicySearch({ currentUser }) {
           )}
         </div>
       )}
-
-      {/* Active Policy Version & History */}
-      <div className="bg-white rounded-2xl p-4 border border-ice-silver-dark/40 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <Layers className="w-4 h-4 text-marigold" />
-          <span className="font-bold text-deep-aubergine">Ingested Policy Versions:</span>
-          {loadingVersions && <span className="text-deep-aubergine/60">Loading versions...</span>}
-          {!loadingVersions && versionsError && (
-            <span className="text-rose-700">{versionsError}</span>
-          )}
-          {!loadingVersions && !versionsError && versions.length === 0 && (
-            <span className="text-deep-aubergine/60">No policy versions ingested yet.</span>
-          )}
-          {versions.map((v) => (
-            <div
-              key={v.id}
-              className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full font-mono text-[11px] border ${
-                v.is_active
-                  ? 'bg-deep-aubergine text-marigold border-deep-aubergine font-bold'
-                  : 'bg-ice-silver-light text-deep-aubergine/70 border-ice-silver-dark/40'
-              }`}
-            >
-              <span>{v.label} ({v.source_filename}){v.is_active ? ' · ACTIVE' : ''}</span>
-              {currentUser?.auth_role === 'hr_reviewer' && !v.is_active && (
-                <button
-                  type="button"
-                  onClick={() => handleActivateVersion(v.id)}
-                  className="ml-1 px-1.5 py-0.5 rounded bg-marigold text-deep-aubergine font-sans font-bold text-[10px] hover:bg-marigold-hover"
-                >
-                  Activate
-                </button>
-              )}
-              {currentUser?.auth_role === 'hr_reviewer' && (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteVersion(v.id)}
-                  title="Delete policy version"
-                  className="ml-1 inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-rose-700 hover:bg-rose-600 hover:text-white transition-colors font-sans font-semibold text-[10px]"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>Delete</span>
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-        <span className="text-[11px] text-deep-aubergine/60">
-          Isolated to {currentUser?.company_name || 'your company'} · Searches target the active version
-        </span>
-      </div>
 
       {/* Search Input Bar */}
       <div className="bg-white rounded-2xl p-4 border border-ice-silver-dark/40 shadow-sm space-y-3">

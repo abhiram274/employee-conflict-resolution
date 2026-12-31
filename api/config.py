@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 480
     DEMO_DEFAULT_PASSWORD: str = "resolvai2026"
+    ADMIN_DEFAULT_PASSWORD: Optional[str] = None
 
     # SLA Windows (hours by severity, plus optional seconds-level demo overrides)
     SLA_HOURS_SEVERE: float = 4.0
@@ -70,3 +71,15 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+_WEAK_JWT_SECRETS = {
+    "",
+    "dev-resolvai-secret-key-change-in-production-2026",
+    "change-me-to-a-long-random-secret",
+}
+if settings.ENVIRONMENT.strip().lower() == "production" and (
+    settings.JWT_SECRET_KEY.strip() in _WEAK_JWT_SECRETS or len(settings.JWT_SECRET_KEY.strip()) < 32
+):
+    raise ValueError(
+        "SECURITY ERROR: In production, JWT_SECRET_KEY must be set to a strong random secret of at least 32 characters."
+    )

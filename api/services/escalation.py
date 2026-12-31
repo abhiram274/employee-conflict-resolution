@@ -120,6 +120,7 @@ async def escalate_single_ticket(
     ticket_id: str,
     session_factory=None,
     notifier: Callable = notify,
+    company_id: Optional[str] = None,
 ) -> bool:
     """
     Idempotently escalates a single SLA-breached ticket.
@@ -148,19 +149,21 @@ async def escalate_single_ticket(
                 return False
 
             # 2. Atomic conditional claim: only claim if status='in_review', not escalated, and past sla_deadline
-            claim_res = await session.execute(
-                text(
-                    "UPDATE tickets "
-                    "SET is_escalated = TRUE, escalated_at = :now "
-                    "WHERE id = :tid "
-                    "  AND status = 'in_review' "
-                    "  AND is_escalated = FALSE "
-                    "  AND sla_deadline IS NOT NULL "
-                    "  AND sla_deadline < :now "
-                    "RETURNING id"
-                ),
-                {"tid": ticket_id, "now": now},
+            claim_sql = (
+                "UPDATE tickets "
+                "SET is_escalated = TRUE, escalated_at = :now "
+                "WHERE id = :tid "
+                "  AND status = 'in_review' "
+                "  AND is_escalated = FALSE "
+                "  AND sla_deadline IS NOT NULL "
+                "  AND sla_deadline < :now "
             )
+            params: Dict[str, Any] = {"tid": ticket_id, "now": now}
+            if company_id:
+                claim_sql += "  AND company_id = :cid "
+                params["cid"] = company_id
+            claim_sql += "RETURNING id"
+            claim_res = await session.execute(text(claim_sql), params)
             claimed = claim_res.scalar_one_or_none()
             if not claimed:
                 return False
@@ -191,9 +194,22 @@ async def escalate_single_ticket(
                 forbidden_names=[reporter_name, accused_hint] if reporter_name or accused_hint else None,
             )
 
+            # Lookup senior management / leadership recipients strictly within this ticket's company
+            leadership_rows = (
+                await session.execute(
+                    select(Employee.email, Employee.role).where(
+                        Employee.company_id == ticket.company_id,
+                        Employee.auth_role == "hr_leadership",
+                    )
+                )
+            ).all()
+            leadership_emails = [r.email for r in leadership_rows if r.email]
+            leadership_roles = sorted({r.role for r in leadership_rows if r.role})
+
             # 4. Append immutable audit row
             audit_event = TicketEvent(
                 id=str(uuid.uuid4()),
+                company_id=ticket.company_id,
                 ticket_id=ticket.id,
                 event_type="sla_breach_escalated",
                 actor_type="system",
@@ -206,16 +222,19 @@ async def escalate_single_ticket(
                     "sla_deadline": ticket.sla_deadline.isoformat() if ticket.sla_deadline else None,
                     "escalated_at": now.isoformat(),
                     "escalation_summary": summary,
+                    "notified_leadership_roles": leadership_roles,
+                    "notified_leadership_count": len(leadership_emails),
                 },
             )
             session.add(audit_event)
 
     # 5. Fire unified notification after DB commit succeeds
-    await notifier(
-        "all",
-        summary,
-        subject=f"[SLA Escalation] {ticket.severity.upper()} {ticket.category} ({department})",
-    )
+    notify_kwargs: Dict[str, Any] = {
+        "subject": f"[SLA Escalation] {ticket.severity.upper()} {ticket.category} ({department})",
+    }
+    if leadership_emails and notifier is notify:
+        notify_kwargs["recipients"] = leadership_emails
+    await notifier("all", summary, **notify_kwargs)
     logger.warning(f"SLA breach escalated ticket {ticket.id} ({ticket.severity}, {department})")
     return True
 
@@ -224,6 +243,7 @@ async def run_sla_escalation_sweep(
     session_factory=None,
     notifier: Callable = notify,
     candidate_ids_override: Optional[List[str]] = None,
+    company_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     APScheduler job body:
@@ -243,6 +263,8 @@ async def run_sla_escalation_sweep(
                 .where(Ticket.sla_deadline < now)
                 .where(Ticket.is_escalated == False)
             )
+            if company_id:
+                stmt = stmt.where(Ticket.company_id == company_id)
             rows = (await session.execute(stmt)).all()
             candidate_ids = [r[0] for r in rows]
 
@@ -253,7 +275,7 @@ async def run_sla_escalation_sweep(
     for tid in candidate_ids:
         try:
             did_escalate = await escalate_single_ticket(
-                tid, session_factory=sf, notifier=notifier
+                tid, session_factory=sf, notifier=notifier, company_id=company_id
             )
             if did_escalate:
                 escalated_ids.append(tid)

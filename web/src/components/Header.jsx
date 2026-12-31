@@ -1,74 +1,72 @@
 import React from 'react';
 import StatusPill from './StatusPill';
+import ResolveLogo from './ResolveLogo';
 import {
-  Scale,
   BookOpen,
   MessageSquareText,
   ClipboardCheck,
   BarChart3,
   FileText,
   LogOut,
-  Users
+  Users,
+  LayoutDashboard
 } from 'lucide-react';
 
 const ROLE_LABELS = {
-  employee: 'Employee',
-  hr_reviewer: 'HR',
-  admin: 'Admin'
+  employee: { label: 'Employee', className: 'bg-sage-light text-sage-deep border-muted-sage' },
+  hr_reviewer: { label: 'HR Reviewer', className: 'bg-soft-peach text-espresso border-peach-accent/60' },
+  hr_leadership: { label: 'Leadership', className: 'bg-pastel-lavender text-soft-plum border-lavender-accent/60' },
+  admin: { label: 'Admin', className: 'bg-espresso text-cream-light border-espresso' }
 };
 
 export default function Header({ activeTab, setActiveTab, currentUser, onLogout }) {
   const role = currentUser?.auth_role || 'employee';
+  const roleBadge = ROLE_LABELS[role] || ROLE_LABELS.employee;
 
   const navItems = [];
   if (role === 'admin') {
-    navItems.push({ id: 'admin_panel', label: 'Admin Panel', icon: ClipboardCheck });
-  } else {
-    if (role === 'hr_reviewer') {
-      navItems.push({ id: 'hr_queue', label: 'Review Queue', icon: ClipboardCheck });
-    }
-    navItems.push({ id: 'chat', label: 'Conflict Help Chat', icon: MessageSquareText });
-    if (role === 'employee') {
-      navItems.push({ id: 'my_tickets', label: 'My Tickets', icon: FileText });
-    }
-    if (role === 'hr_reviewer') {
-      navItems.push({ id: 'analytics', label: 'Analytics', icon: BarChart3 });
-      navItems.push({ id: 'team', label: 'Team', icon: Users });
-    }
-    navItems.push({ id: 'policy', label: 'Policy Search', icon: BookOpen });
+    navItems.push({ id: 'admin_panel', label: 'Admin Portal', icon: LayoutDashboard });
+  } else if (role === 'employee') {
+    navItems.push({ id: 'employee_home', label: 'Dashboard', icon: LayoutDashboard });
+    navItems.push({ id: 'chat', label: 'AI Assistant', icon: MessageSquareText });
+    navItems.push({ id: 'my_tickets', label: 'My Tickets', icon: FileText });
+    navItems.push({ id: 'policy', label: 'Policies', icon: BookOpen });
+  } else if (role === 'hr_reviewer') {
+    navItems.push({ id: 'hr_queue', label: 'Review Queue', icon: ClipboardCheck });
+    navItems.push({ id: 'chat', label: 'AI Assistant', icon: MessageSquareText });
+    navItems.push({ id: 'analytics', label: 'Analytics', icon: BarChart3 });
+    navItems.push({ id: 'team', label: 'Team', icon: Users });
+    navItems.push({ id: 'policy', label: 'Policies', icon: BookOpen });
+  } else if (role === 'hr_leadership') {
+    navItems.push({ id: 'analytics', label: 'Analytics', icon: BarChart3 });
+    navItems.push({ id: 'policy', label: 'Policies', icon: BookOpen });
   }
 
   return (
-    <header className="bg-deep-aubergine text-white shadow-md sticky top-0 z-50">
-      <div className="max-w-screen-2xl mx-auto px-3 sm:px-5">
-        <div className="flex items-center justify-between h-16 gap-2">
-          {/* Company Branding */}
-          <div className="flex items-center space-x-2.5 shrink-0">
-            <div className="w-8 h-8 rounded-lg bg-marigold flex items-center justify-center shadow-inner">
-              <Scale className="w-4 h-4 text-deep-aubergine" />
-            </div>
-            <div className="hidden sm:block leading-tight">
-              <div className="font-bold tracking-tight text-sm text-white">
-                {currentUser?.company_name || 'Company Workspace'}
-              </div>
-              <p className="text-[10px] text-ice-silver/80">
-                Employee Conflict Resolution
-              </p>
-            </div>
+    <header className="sticky top-0 z-50 bg-cream-light/90 backdrop-blur-md border-b border-cream-dark/80 shadow-soft-card">
+      <div className="max-w-screen-2xl mx-auto px-4 sm:px-6">
+        <div className="flex items-center justify-between h-16 gap-3">
+          {/* Logo & Tenant */}
+          <div className="shrink-0">
+            <ResolveLogo
+              size={32}
+              subtitle={currentUser?.company_name || 'Workspace'}
+            />
           </div>
 
-          {/* Single-Row Navigation Tabs (No Horizontal Scrollbar) */}
-          <nav className="flex flex-wrap items-center gap-1">
+          {/* Warm Pill Navigation */}
+          <nav className="flex items-center gap-1 bg-warm-cream/80 p-1 rounded-full border border-cream-dark/70 overflow-x-auto">
             {navItems.map((item) => {
               const Icon = item.icon;
+              const isActive = activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                    activeTab === item.id
-                      ? 'bg-marigold text-deep-aubergine shadow-sm'
-                      : 'text-ice-silver hover:bg-white/10 hover:text-white'
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap ${
+                    isActive
+                      ? 'bg-espresso text-cream-light shadow-soft-card'
+                      : 'text-espresso-soft hover:text-espresso hover:bg-cream-light'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -78,22 +76,25 @@ export default function Header({ activeTab, setActiveTab, currentUser, onLogout 
             })}
           </nav>
 
-          {/* Authenticated User Pill & Status */}
-          <div className="flex items-center space-x-2 shrink-0">
-            <div className="hidden lg:flex items-center bg-white/10 rounded-lg px-2 py-1 text-xs border border-white/15 space-x-1.5">
-              <span className="font-semibold text-white">{currentUser?.name}</span>
-              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-marigold text-deep-aubergine">
-                {ROLE_LABELS[role] || role}
+          {/* Profile, Role Pill, Logout, Health */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="hidden lg:flex items-center gap-2 bg-warm-cream/80 rounded-full px-3 py-1 border border-cream-dark/70">
+              <div className="w-6 h-6 rounded-full bg-pastel-lavender text-soft-plum font-bold text-[11px] flex items-center justify-center">
+                {currentUser?.name?.charAt(0) || 'U'}
+              </div>
+              <span className="text-xs font-semibold text-espresso">{currentUser?.name}</span>
+              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${roleBadge.className}`}>
+                {roleBadge.label}
               </span>
             </div>
 
             <button
               onClick={onLogout}
-              title="Sign out / switch account"
-              className="flex items-center space-x-1 px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-ice-silver hover:text-white transition-colors"
+              title="Sign out"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-cream-light hover:bg-peach-light border border-cream-dark text-xs font-semibold text-espresso transition-colors"
             >
-              <LogOut className="w-3.5 h-3.5 text-marigold" />
-              <span className="hidden xl:inline">Switch User</span>
+              <LogOut className="w-3.5 h-3.5 text-soft-plum" />
+              <span className="hidden xl:inline">Sign Out</span>
             </button>
 
             <StatusPill />

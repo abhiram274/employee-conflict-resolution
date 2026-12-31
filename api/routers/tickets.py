@@ -134,9 +134,127 @@ async def list_tickets(
 async def trigger_escalation_sweep(
     current_user: CurrentUser = Depends(require_role("hr_reviewer")),
 ):
-    """Run the idempotent SLA breach escalation sweep immediately (same logic as 5-min APScheduler job)."""
+    """Run the idempotent SLA breach escalation sweep scoped to the HR user's company."""
     from api.services.escalation import run_sla_escalation_sweep
-    return await run_sla_escalation_sweep()
+    return await run_sla_escalation_sweep(company_id=current_user.company_id)
+
+
+class AcknowledgeAppealRequest(BaseModel):
+    notes: str = ""
+
+
+@router.get("/tickets/human-review-requests")
+async def list_human_review_requests(
+    current_user: CurrentUser = Depends(require_role("hr_reviewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    List employee appeals ('human_review_requested' events from ineligible verdicts)
+    strictly scoped to the authenticated HR reviewer's company.
+    Resolution status is derived from append-only 'human_review_acknowledged' events.
+    """
+    req_rows = (
+        await db.execute(
+            select(TicketEvent)
+            .where(
+                TicketEvent.company_id == current_user.company_id,
+                TicketEvent.event_type == "human_review_requested",
+            )
+            .order_by(desc(TicketEvent.created_at))
+        )
+    ).scalars().all()
+
+    ack_rows = (
+        await db.execute(
+            select(TicketEvent)
+            .where(
+                TicketEvent.company_id == current_user.company_id,
+                TicketEvent.event_type == "human_review_acknowledged",
+            )
+            .order_by(desc(TicketEvent.created_at))
+        )
+    ).scalars().all()
+    ack_by_req: Dict[str, TicketEvent] = {}
+    for ack in ack_rows:
+        rid = (ack.payload or {}).get("request_event_id")
+        if rid and rid not in ack_by_req:
+            ack_by_req[rid] = ack
+
+    emp_rows = (
+        await db.execute(
+            select(Employee).where(Employee.company_id == current_user.company_id)
+        )
+    ).scalars().all()
+    emp_map = {e.id: e for e in emp_rows}
+
+    items = []
+    for ev in req_rows:
+        emp = emp_map.get(ev.actor_id)
+        ack = ack_by_req.get(ev.id)
+        ack_payload = (ack.payload or {}) if ack else {}
+        ack_reviewer = emp_map.get(ack.actor_id) if ack else None
+        items.append(
+            {
+                "id": ev.id,
+                "employee_id": ev.actor_id,
+                "employee_name": emp.name if emp else ev.actor_id,
+                "department": emp.department if emp else "Unknown",
+                "conversation_id": (ev.payload or {}).get("conversation_id"),
+                "reason": (ev.payload or {}).get("reason", ""),
+                "created_at": ev.created_at.isoformat() if ev.created_at else None,
+                "status": "acknowledged" if ack else "pending",
+                "acknowledged_at": ack.created_at.isoformat() if ack and ack.created_at else None,
+                "acknowledged_by": ack_reviewer.name if ack_reviewer else (ack.actor_id if ack else None),
+                "acknowledgement_notes": ack_payload.get("notes", ""),
+            }
+        )
+    return {"count": len(items), "requests": items}
+
+
+@router.post("/tickets/human-review-requests/{request_event_id}/acknowledge")
+async def acknowledge_human_review_request(
+    request_event_id: str,
+    req: AcknowledgeAppealRequest,
+    current_user: CurrentUser = Depends(require_role("hr_reviewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Append an immutable acknowledgement event for an employee human-review appeal."""
+    import uuid as _uuid
+
+    existing = (
+        await db.execute(
+            select(TicketEvent).where(
+                TicketEvent.id == request_event_id,
+                TicketEvent.company_id == current_user.company_id,
+                TicketEvent.event_type == "human_review_requested",
+            )
+        )
+    ).scalar_one_or_none()
+    if not existing:
+        raise HTTPException(status_code=404, detail="Human review request not found in your company.")
+
+    ack_id = str(_uuid.uuid4())
+    ack_event = TicketEvent(
+        id=ack_id,
+        company_id=current_user.company_id,
+        ticket_id=None,
+        event_type="human_review_acknowledged",
+        actor_type="hr_reviewer",
+        actor_id=current_user.id,
+        payload={
+            "request_event_id": request_event_id,
+            "conversation_id": (existing.payload or {}).get("conversation_id"),
+            "notes": (req.notes or "").strip(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    db.add(ack_event)
+    await db.commit()
+    return {
+        "status": "acknowledged",
+        "request_event_id": request_event_id,
+        "ack_event_id": ack_id,
+    }
 
 
 @router.get("/tickets/{ticket_id}")
@@ -180,7 +298,10 @@ async def get_ticket_detail(
     # 1. Employee's own words (conversation transcript or fallback summary)
     conv_stmt = (
         select(Conversation)
-        .where(Conversation.ticket_id == ticket.id)
+        .where(
+            Conversation.ticket_id == ticket.id,
+            Conversation.company_id == current_user.company_id,
+        )
         .order_by(desc(Conversation.created_at))
         .limit(1)
     )
@@ -235,7 +356,10 @@ async def get_ticket_detail(
             chunk_stmt = (
                 select(PolicyChunk, PolicyVersion.label)
                 .join(PolicyVersion, PolicyChunk.policy_version_id == PolicyVersion.id)
-                .where(PolicyVersion.is_active == True)
+                .where(
+                    PolicyVersion.is_active == True,
+                    PolicyVersion.company_id == current_user.company_id,
+                )
                 .where(PolicyChunk.clause_ref.in_(cited_refs))
             )
             chunk_res = await db.execute(chunk_stmt)
@@ -260,12 +384,13 @@ async def get_ticket_detail(
                 }
             )
 
-    # 6. Linked prior cases (exclude current ticket itself)
+    # 6. Linked prior cases (exclude current ticket itself, strictly same company)
     similar_cases = await search_similar_tickets(
         summary=ticket.summary,
         k=4,
         threshold=settings.SIMILAR_CASE_THRESHOLD,
         db=db,
+        company_id=current_user.company_id,
     )
     linked_prior_cases = [
         {
@@ -392,9 +517,17 @@ async def download_evidence_file(
     if not matched:
         raise HTTPException(status_code=404, detail="Evidence file not found on ticket.")
 
-    upload_dir = Path(__file__).resolve().parent.parent / "uploads" / "evidence"
-    target_path = (upload_dir / matched["filename"]).resolve()
-    if not str(target_path).startswith(str(upload_dir.resolve())) or not target_path.exists():
+    upload_dir = (Path(__file__).resolve().parent.parent / "uploads" / "evidence").resolve()
+    raw_name = Path(matched["filename"]).name
+    safe_company = "".join(c for c in current_user.company_id if c.isalnum() or c in ("-", "_")) or "default"
+    company_path = (upload_dir / safe_company / raw_name).resolve()
+    legacy_path = (upload_dir / raw_name).resolve()
+
+    if company_path.is_relative_to(upload_dir / safe_company) and company_path.exists():
+        target_path = company_path
+    elif legacy_path.is_relative_to(upload_dir) and legacy_path.exists():
+        target_path = legacy_path
+    else:
         raise HTTPException(status_code=404, detail="Stored file missing from disk.")
 
     return FileResponse(
@@ -468,7 +601,11 @@ async def get_ticket_audit_trail(
     }
 
     if redacted:
-        emp_rows = (await db.execute(select(Employee))).scalars().all()
+        emp_rows = (
+            await db.execute(
+                select(Employee).where(Employee.company_id == current_user.company_id)
+            )
+        ).scalars().all()
         return redact(
             payload,
             level="strict",
@@ -504,12 +641,21 @@ async def get_conversation(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Employees may only access their own conversations.",
         )
+    has_pending_draft = bool(getattr(conv, "draft_ticket", None) and not conv.ticket_id)
+    draft = conv.draft_ticket if has_pending_draft and isinstance(conv.draft_ticket, dict) else {}
     return {
         "id": conv.id,
         "employee_id": conv.employee_id,
         "ticket_id": conv.ticket_id,
+        "can_submit_ticket": has_pending_draft,
+        "awaiting_ticket_confirmation": has_pending_draft,
+        "category": draft.get("category"),
+        "severity": draft.get("severity"),
+        "final_summary": draft.get("summary"),
+        "title": conv.title or "Conflict Conversation",
         "transcript": conv.transcript,
         "created_at": conv.created_at.isoformat() if conv.created_at else None,
+        "updated_at": conv.updated_at.isoformat() if getattr(conv, "updated_at", None) else (conv.created_at.isoformat() if conv.created_at else None),
     }
 
 
@@ -630,6 +776,6 @@ async def analytics_bias_report(
     current_user: CurrentUser = Depends(require_role("hr_reviewer", "hr_leadership")),
     db: AsyncSession = Depends(get_db),
 ):
-    """Run the Phase 6 bias-monitoring pass on anonymised closed tickets."""
+    """Run the Phase 6 bias-monitoring pass on anonymised closed tickets for the user's company."""
     from api.scripts.bias_monitoring import generate_bias_monitoring_report
-    return await generate_bias_monitoring_report(db=db)
+    return await generate_bias_monitoring_report(db=db, company_id=current_user.company_id)

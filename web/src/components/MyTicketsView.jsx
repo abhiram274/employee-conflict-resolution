@@ -49,7 +49,7 @@ export default function MyTicketsView({ currentUser }) {
             My Submitted Tickets ({currentUser.name})
           </h2>
           <p className="text-xs text-deep-aubergine/70">
-            RBAC scoped strictly to tickets belonging to {currentUser.id}.
+            Private view of the conflict tickets you have submitted.
           </p>
         </div>
         <button

@@ -32,14 +32,15 @@ async def _send_slack_webhook(message: str) -> Dict[str, Any]:
     return {"channel": "slack", "status": "sent", "http_status": resp.status_code}
 
 
-def _send_smtp_sync(subject: str, message: str) -> Dict[str, Any]:
+def _send_smtp_sync(subject: str, message: str, recipients: Optional[List[str]] = None) -> Dict[str, Any]:
     host = (settings.SMTP_HOST or "").strip()
     if not host:
         raise RuntimeError("SMTP_HOST is not configured.")
+    to_list = [r.strip() for r in (recipients or []) if r and r.strip()] or [settings.HR_ESCALATION_EMAIL]
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = settings.SMTP_FROM
-    msg["To"] = settings.HR_ESCALATION_EMAIL
+    msg["To"] = ", ".join(to_list)
     msg.set_content(message)
 
     with smtplib.SMTP(host, settings.SMTP_PORT, timeout=10) as server:
@@ -47,17 +48,22 @@ def _send_smtp_sync(subject: str, message: str) -> Dict[str, Any]:
             server.starttls()
             server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
         server.send_message(msg)
-    return {"channel": "email", "status": "sent", "recipient": settings.HR_ESCALATION_EMAIL}
+    return {"channel": "email", "status": "sent", "recipients": to_list}
 
 
-async def _send_smtp_email(subject: str, message: str) -> Dict[str, Any]:
-    return await asyncio.to_thread(_send_smtp_sync, subject, message)
+async def _send_smtp_email(
+    subject: str,
+    message: str,
+    recipients: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    return await asyncio.to_thread(_send_smtp_sync, subject, message, recipients)
 
 
 async def notify(
     channel: str,
     message: str,
     subject: Optional[str] = None,
+    recipients: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Unified notification interface backing Slack incoming webhooks and SMTP email.
@@ -77,6 +83,7 @@ async def notify(
             "channel": normalized_channel,
             "subject": email_subject,
             "message": message,
+            "recipients": recipients or [settings.HR_ESCALATION_EMAIL],
         }
         _CONSOLE_DISPATCH_LOG.append(entry)
         logger.info(f"[NO-OP CONSOLE NOTIFY:{normalized_channel}] {email_subject} | {message}")
@@ -96,10 +103,10 @@ async def notify(
                     results.append({"channel": "slack", "status": "console_fallback"})
             elif target == "email":
                 if settings.SMTP_HOST:
-                    results.append(await _send_smtp_email(email_subject, message))
+                    results.append(await _send_smtp_email(email_subject, message, recipients=recipients))
                 else:
-                    logger.info(f"[EMAIL FALLBACK CONSOLE] {email_subject} | {message}")
-                    results.append({"channel": "email", "status": "console_fallback"})
+                    logger.info(f"[EMAIL FALLBACK CONSOLE] {email_subject} -> {recipients or [settings.HR_ESCALATION_EMAIL]} | {message}")
+                    results.append({"channel": "email", "status": "console_fallback", "recipients": recipients or [settings.HR_ESCALATION_EMAIL]})
         except Exception as exc:
             logger.error(f"Notification delivery failed on channel '{target}': {exc}")
             errors.append(f"{target}: {exc}")

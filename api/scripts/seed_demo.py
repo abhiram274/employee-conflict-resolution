@@ -32,6 +32,17 @@ async def ensure_schema_and_triggers() -> None:
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS allowed_domain VARCHAR(120);"))
+        await conn.execute(text("""
+            INSERT INTO companies (id, name, slug, allowed_domain)
+            VALUES
+                ('COMP-ACME', 'ACME Corp', 'acme', 'company.org'),
+                ('COMP-RESOLVAI', 'ResolvAI', 'resolvai', 'resolvai.com')
+            ON CONFLICT (id) DO UPDATE SET allowed_domain = COALESCE(companies.allowed_domain, EXCLUDED.allowed_domain);
+        """))
+        await conn.execute(
+            text("ALTER TABLE employees ADD COLUMN IF NOT EXISTS company_id VARCHAR(64) NOT NULL DEFAULT 'COMP-ACME'")
+        )
         await conn.execute(
             text("ALTER TABLE employees ADD COLUMN IF NOT EXISTS auth_role VARCHAR(32) NOT NULL DEFAULT 'employee'")
         )

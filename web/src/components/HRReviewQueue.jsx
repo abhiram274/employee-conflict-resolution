@@ -6,7 +6,9 @@ import {
   resolveTicket,
   executeTicketAction,
   downloadEvidenceFile,
-  triggerEscalationSweep
+  triggerEscalationSweep,
+  fetchHumanReviewRequests,
+  acknowledgeHumanReviewRequest
 } from '../services/api';
 import { getClassificationMeta, classifyScoreFallback } from '../utils/classification';
 import {
@@ -63,6 +65,9 @@ function severityBadge(sev) {
 export default function HRReviewQueue() {
   const [queueFilter, setQueueFilter] = useState('pending');
   const [tickets, setTickets] = useState([]);
+  const [appeals, setAppeals] = useState([]);
+  const [appealNotes, setAppealNotes] = useState({});
+  const [loadingAppeals, setLoadingAppeals] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   const [detail, setDetail] = useState(null);
   const [loadingList, setLoadingList] = useState(false);
@@ -105,8 +110,25 @@ export default function HRReviewQueue() {
     }
   };
 
+  const loadAppeals = async () => {
+    setLoadingAppeals(true);
+    setQueueError(null);
+    try {
+      const data = await fetchHumanReviewRequests();
+      setAppeals(data.requests || []);
+    } catch (err) {
+      setQueueError(err.message || 'Unable to load human review requests.');
+    } finally {
+      setLoadingAppeals(false);
+    }
+  };
+
   useEffect(() => {
-    loadQueue(queueFilter, false);
+    if (queueFilter === 'appeals') {
+      loadAppeals();
+    } else {
+      loadQueue(queueFilter, false);
+    }
   }, [queueFilter]);
 
   const loadDetail = async (ticketId) => {
@@ -159,7 +181,7 @@ export default function HRReviewQueue() {
       setModifyMode(false);
       setFeedback({
         type: 'success',
-        text: `Recorded HR decision '${decisionType.toUpperCase()}' in hr_decisions.`
+        text: `HR decision '${decisionType.toUpperCase()}' saved successfully.`
       });
       await loadDetail(detail.id);
       await loadQueue(queueFilter, true);
@@ -275,7 +297,7 @@ export default function HRReviewQueue() {
                   : 'bg-ice-silver text-deep-aubergine/80 hover:bg-ice-silver-dark/50'
               }`}
             >
-              Pending Review
+              Pending
             </button>
             <button
               onClick={() => setQueueFilter('all')}
@@ -287,8 +309,94 @@ export default function HRReviewQueue() {
             >
               All Cases
             </button>
+            <button
+              onClick={() => setQueueFilter('appeals')}
+              className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                queueFilter === 'appeals'
+                  ? 'bg-deep-aubergine text-marigold'
+                  : 'bg-ice-silver text-deep-aubergine/80 hover:bg-ice-silver-dark/50'
+              }`}
+            >
+              Appeals
+            </button>
           </div>
 
+          {queueFilter === 'appeals' ? (
+            <div className="space-y-2.5 max-h-[calc(100vh-16rem)] overflow-y-auto pr-1">
+              {loadingAppeals && (
+                <div className="text-center py-8 text-xs text-deep-aubergine/70 animate-pulse">
+                  Loading appeal requests...
+                </div>
+              )}
+              {!loadingAppeals && appeals.length === 0 && (
+                <div className="text-center py-8 text-xs text-deep-aubergine/60">
+                  No employee human-review appeals logged yet.
+                </div>
+              )}
+              {appeals.map((req) => (
+                <div
+                  key={req.id}
+                  className="p-3.5 rounded-xl border border-ice-silver-dark/50 bg-ice-silver-light/60 space-y-2 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-deep-aubergine">
+                      {req.employee_name} ({req.department})
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
+                        req.status === 'acknowledged'
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                          : 'bg-marigold text-deep-aubergine'
+                      }`}
+                    >
+                      {req.status}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-deep-aubergine/85">{req.reason}</p>
+                  <div className="text-[10px] font-mono text-deep-aubergine/60">
+                    Conv: {req.conversation_id ? req.conversation_id.slice(0, 8) : 'N/A'} ·{' '}
+                    {req.created_at ? new Date(req.created_at).toLocaleString() : ''}
+                  </div>
+                  {req.status === 'acknowledged' ? (
+                    <div className="text-[11px] p-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900">
+                      <strong>Acknowledged by {req.acknowledged_by}:</strong>{' '}
+                      {req.acknowledgement_notes || 'Reviewed by HR.'}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 pt-1">
+                      <input
+                        type="text"
+                        placeholder="Optional HR review note..."
+                        value={appealNotes[req.id] || ''}
+                        onChange={(e) =>
+                          setAppealNotes((prev) => ({ ...prev, [req.id]: e.target.value }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-ice-silver-dark bg-white text-[11px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await acknowledgeHumanReviewRequest(req.id, appealNotes[req.id] || '');
+                            setFeedback({
+                              type: 'success',
+                              text: `Acknowledged appeal from ${req.employee_name}.`
+                            });
+                            await loadAppeals();
+                          } catch (err) {
+                            setFeedback({ type: 'error', text: err.message });
+                          }
+                        }}
+                        className="w-full py-1.5 rounded-lg bg-deep-aubergine text-marigold font-bold text-[11px] hover:bg-aubergine-light"
+                      >
+                        Acknowledge Review Request
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
           <div className="space-y-2.5 max-h-[calc(100vh-16rem)] overflow-y-auto pr-1">
             {loadingList && tickets.length === 0 && (
               <div className="text-center py-8 text-xs text-deep-aubergine/70 animate-pulse">
@@ -377,6 +485,7 @@ export default function HRReviewQueue() {
               </div>
             )}
           </div>
+          )}
         </div>
       </div>
 
@@ -796,7 +905,7 @@ export default function HRReviewQueue() {
                         type="button"
                         disabled={actionLoading}
                         onClick={handleDownstreamAction}
-                        title="Requires an Approve or Modify decision in hr_decisions first (409 Human Gate)"
+                        title="Please approve or modify this case before dispatching an action"
                         className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors ${
                           hasApprovableDecision
                             ? 'bg-ice-silver-light border border-deep-aubergine text-deep-aubergine hover:bg-marigold-light'
@@ -814,7 +923,7 @@ export default function HRReviewQueue() {
                         title={
                           hasApprovableDecision
                             ? 'Transition ticket to resolved'
-                            : 'Requires an Approve or Modify decision in hr_decisions first (409 Human Gate)'
+                            : 'Please approve or modify this case before resolving'
                         }
                         className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors ${
                           hasApprovableDecision
@@ -831,12 +940,12 @@ export default function HRReviewQueue() {
               )}
             </section>
 
-            {/* Immutable Audit Trail (ticket_events) */}
+            {/* Immutable Audit Trail */}
             {detail.audit_events?.length > 0 && (
               <section className="bg-white rounded-xl p-5 border border-ice-silver-dark/50 shadow-sm space-y-2">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-deep-aubergine flex items-center">
                   <History className="w-4 h-4 text-marigold mr-2" />
-                  Audit Trail (Append-Only ticket_events)
+                  Case Activity &amp; Audit History
                 </h3>
                 <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
                   {detail.audit_events.map((ev) => (

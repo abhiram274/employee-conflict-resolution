@@ -86,7 +86,7 @@ export default function CompanyTeamView({ currentUser }) {
           </p>
         </div>
         <span className="text-xs font-mono bg-ice-silver-light px-3 py-1.5 rounded-xl border border-ice-silver-dark/40 text-deep-aubergine">
-          Tenant ID: <strong>{currentUser?.company_id}</strong>
+          Workspace: <strong>{currentUser?.company_name || currentUser?.company_id}</strong>
         </span>
       </div>
 

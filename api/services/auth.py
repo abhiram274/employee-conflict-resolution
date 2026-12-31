@@ -187,3 +187,54 @@ def require_role(*allowed_roles: str) -> Callable:
         return current_user
 
     return _role_guard
+
+
+def create_password_reset_token(user_id: str, email: str, expires_minutes: int = 15) -> str:
+    """Create a short-lived HS256 token scoped strictly to password resets."""
+    now = int(time.time())
+    header = {"alg": settings.JWT_ALGORITHM, "typ": "JWT"}
+    payload = {
+        "sub": user_id,
+        "email": email.strip().lower(),
+        "purpose": "password_reset",
+        "iat": now,
+        "exp": now + (expires_minutes * 60),
+    }
+    header_b64 = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
+    payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    sig = hmac.new(settings.JWT_SECRET_KEY.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    return f"{header_b64}.{payload_b64}.{_b64url_encode(sig)}"
+
+
+def decode_password_reset_token(token: str) -> dict:
+    """Validate and decode a password reset token."""
+    try:
+        parts = (token or "").split(".")
+        if len(parts) != 3:
+            raise ValueError("Malformed token")
+        header_b64, payload_b64, sig_b64 = parts
+        header = json.loads(_b64url_decode(header_b64))
+        if header.get("alg") != settings.JWT_ALGORITHM:
+            raise ValueError("Invalid token algorithm")
+        signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+        expected_sig = hmac.new(
+            settings.JWT_SECRET_KEY.encode("utf-8"), signing_input, hashlib.sha256
+        ).digest()
+        if not hmac.compare_digest(expected_sig, _b64url_decode(sig_b64)):
+            raise ValueError("Invalid token signature")
+        payload = json.loads(_b64url_decode(payload_b64))
+        if payload.get("purpose") != "password_reset":
+            raise ValueError("Invalid token purpose")
+        if int(payload.get("exp", 0)) < int(time.time()):
+            raise ValueError("Reset link has expired")
+        if not payload.get("sub") or not payload.get("email"):
+            raise ValueError("Missing reset claims")
+        return payload
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid or expired password reset token: {exc}",
+        )

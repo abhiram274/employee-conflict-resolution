@@ -108,7 +108,13 @@ export default function AdminPanelView({ currentUser }) {
       setUserEmail('');
       setUserPassword('');
       setSuccessMsg(
-        `Created ${created.auth_role === 'hr_reviewer' ? 'HR' : 'Employee'} account "${created.email}" in ${created.company_name}.`
+        `Created ${
+          created.auth_role === 'hr_leadership'
+            ? 'Senior Management'
+            : created.auth_role === 'hr_reviewer'
+            ? 'HR'
+            : 'Employee'
+        } account "${created.email}" in ${created.company_name}.`
       );
       await loadAll();
     } catch (err) {
@@ -243,7 +249,8 @@ export default function AdminPanelView({ currentUser }) {
               onChange={(e) => setUserAuthRole(e.target.value)}
               className="px-3 py-2 text-xs rounded-xl border border-ice-silver-dark bg-white font-semibold"
             >
-              <option value="hr_reviewer">Role: HR</option>
+              <option value="hr_reviewer">Role: HR Reviewer</option>
+              <option value="hr_leadership">Role: Senior Management (Director / VP / CTO / COO)</option>
               <option value="employee">Role: Employee</option>
             </select>
             <input
@@ -276,7 +283,7 @@ export default function AdminPanelView({ currentUser }) {
             />
             <input
               type="text"
-              placeholder="Job Title"
+              placeholder="Job Title (e.g. Director, VP, CTO, COO, HR Manager)"
               value={userRoleTitle}
               onChange={(e) => setUserRoleTitle(e.target.value)}
               required
@@ -344,14 +351,18 @@ export default function AdminPanelView({ currentUser }) {
                       <span
                         className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
                           u.auth_role === 'admin'
-                            ? 'bg-deep-aubergine text-marigold border-deep-aubergine'
+                            ? 'bg-deep-aubergine text-cream-light border-deep-aubergine'
+                            : u.auth_role === 'hr_leadership'
+                            ? 'bg-pastel-lavender text-soft-plum border-lavender-accent/60'
                             : u.auth_role === 'hr_reviewer'
-                            ? 'bg-marigold text-deep-aubergine border-marigold-hover'
-                            : 'bg-ice-silver text-deep-aubergine border-ice-silver-dark'
+                            ? 'bg-soft-peach text-espresso border-peach-accent/60'
+                            : 'bg-sage-light text-sage-deep border-muted-sage'
                         }`}
                       >
                         {u.auth_role === 'admin'
                           ? 'Admin'
+                          : u.auth_role === 'hr_leadership'
+                          ? 'Leadership'
                           : u.auth_role === 'hr_reviewer'
                           ? 'HR'
                           : 'Employee'}

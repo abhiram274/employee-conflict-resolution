@@ -13,10 +13,13 @@ from api.services.auth import (
     CurrentUser,
     VALID_AUTH_ROLES,
     create_access_token,
+    create_password_reset_token,
+    decode_password_reset_token,
     hash_password,
     require_role,
     verify_password,
 )
+from api.services.notifications import notify
 
 router = APIRouter(prefix="/auth", tags=["Auth & RBAC"])
 
@@ -202,11 +205,11 @@ async def get_me(
 @router.get("/demo-users")
 async def list_demo_users(db: AsyncSession = Depends(get_db)):
     """
-    Returns one Employee and one HR demo account (no duplicate logins).
+    Returns Employee, HR Reviewer, and HR Leadership demo accounts.
     """
     stmt = (
         select(Employee)
-        .where(Employee.id.in_(["EMP001", "EMP030"]))
+        .where(Employee.id.in_(["EMP001", "EMP005", "EMP030"]))
         .order_by(Employee.id.asc())
     )
     res = await db.execute(stmt)
@@ -350,8 +353,11 @@ async def admin_create_user(
     db: AsyncSession = Depends(get_db),
 ):
     """Admin-only: create an Employee or HR account inside a specific company."""
-    if req.auth_role not in ("employee", "hr_reviewer"):
-        raise HTTPException(status_code=400, detail="auth_role must be 'employee' or 'hr_reviewer'.")
+    if req.auth_role not in ("employee", "hr_reviewer", "hr_leadership"):
+        raise HTTPException(
+            status_code=400,
+            detail="auth_role must be 'employee', 'hr_reviewer', or 'hr_leadership'.",
+        )
 
     comp = (await db.execute(select(Company).where(Company.id == req.company_id))).scalar_one_or_none()
     if not comp:
@@ -370,7 +376,11 @@ async def admin_create_user(
     if (await db.execute(select(Employee).where(Employee.email == email))).scalar_one_or_none():
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
 
-    uid = f"{'HR' if req.auth_role == 'hr_reviewer' else 'EMP'}-{uuid.uuid4().hex[:6].upper()}"
+    uid_prefix = (
+        "LEAD" if req.auth_role == "hr_leadership"
+        else ("HR" if req.auth_role == "hr_reviewer" else "EMP")
+    )
+    uid = f"{uid_prefix}-{uuid.uuid4().hex[:6].upper()}"
     user = Employee(
         id=uid,
         company_id=comp.id,
@@ -423,74 +433,69 @@ async def admin_delete_user(
     return {"status": "deleted", "user_id": user_id}
 
 
-class EmployeeSignupRequest(BaseModel):
-    name: str = Field(..., min_length=2, max_length=120)
+class ForgotPasswordRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=255)
-    department: str = Field(..., min_length=2, max_length=100)
-    role: str = Field(default="Staff", min_length=2, max_length=100)
-    password: str = Field(..., min_length=8, max_length=128)
 
 
-@router.post("/signup-employee", status_code=status.HTTP_201_CREATED)
-async def signup_employee(req: EmployeeSignupRequest, db: AsyncSession = Depends(get_db)):
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=10)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+@router.post("/forgot-password")
+async def forgot_password(req: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
     """
-    Self-service Employee Sign Up: matches the employee's work email domain
-    to their registered Company workspace and always assigns auth_role='employee'.
+    Request a time-limited password reset link. Always returns a generic confirmation
+    message to avoid leaking whether an email is registered.
+    Sends via SMTP when NOTIFICATION_BACKEND=live and SMTP_HOST is configured;
+    logs to console otherwise.
     """
-    email = _validate_email(req.email)
-    _validate_password_strength(req.password)
-    email_domain = email.split("@")[-1].lower()
+    clean_email = _validate_email(req.email)
+    emp = (await db.execute(select(Employee).where(Employee.email == clean_email))).scalar_one_or_none()
+    response_payload = {
+        "status": "ok",
+        "message": "If an account exists for that email, a password reset link has been sent.",
+    }
+    if emp:
+        reset_token = create_password_reset_token(emp.id, emp.email, expires_minutes=15)
+        reset_link = f"http://localhost:3000/?reset_token={reset_token}"
+        email_body = (
+            f"Hello {emp.name},\n\n"
+            f"We received a request to reset your ResolveAI password.\n"
+            f"Use this link (valid for 15 minutes) to set a new password:\n{reset_link}\n\n"
+            f"If you did not request this, you can safely ignore this email."
+        )
+        await notify(
+            "email",
+            email_body,
+            subject="ResolveAI — Password Reset Request",
+            recipients=[emp.email],
+        )
+        if settings.ENVIRONMENT.strip().lower() == "development":
+            response_payload["dev_reset_token"] = reset_token
+    return response_payload
 
-    comp = (
+
+@router.post("/reset-password")
+async def reset_password(req: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
+    """Verify a signed 15-minute reset token and update the user's password in PostgreSQL."""
+    _validate_password_strength(req.new_password)
+    payload = decode_password_reset_token(req.token)
+    emp = (
         await db.execute(
-            select(Company).where(func.lower(Company.allowed_domain) == email_domain).limit(1)
+            select(Employee).where(
+                Employee.id == payload["sub"],
+                func.lower(Employee.email) == payload["email"].lower(),
+            )
         )
     ).scalar_one_or_none()
-    if not comp:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=(
-                f"No company workspace is registered for '@{email_domain}'. "
-                "Please ask your company HR to register the company first."
-            ),
-        )
-
-    existing = (await db.execute(select(Employee).where(Employee.email == email))).scalar_one_or_none()
-    if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this email already exists. Please sign in instead.",
-        )
-
-    emp_id = f"EMP-{uuid.uuid4().hex[:6].upper()}"
-    emp = Employee(
-        id=emp_id,
-        company_id=comp.id,
-        name=req.name.strip(),
-        email=email,
-        department=req.department.strip(),
-        role=req.role.strip(),
-        auth_role="employee",
-        password_hash=hash_password(req.password),
-    )
-    db.add(emp)
+    if not emp:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    emp.password_hash = hash_password(req.new_password)
     await db.commit()
-
-    user = CurrentUser(
-        id=emp.id,
-        name=emp.name,
-        email=emp.email,
-        department=emp.department,
-        role=emp.role,
-        auth_role="employee",
-        company_id=comp.id,
-        company_name=comp.name,
-    )
-    token = create_access_token(user)
     return {
-        "access_token": token,
-        "token_type": "bearer",
-        "user": user.model_dump(),
+        "status": "password_updated",
+        "message": "Your password has been updated. You can now sign in with your new password.",
     }
 
 
@@ -542,8 +547,11 @@ async def create_company_employee(
     db: AsyncSession = Depends(get_db),
 ):
     """Add a new Employee or HR member strictly inside the authenticated HR user's company."""
-    if req.auth_role not in ("employee", "hr_reviewer"):
-        raise HTTPException(status_code=400, detail="auth_role must be 'employee' or 'hr_reviewer'.")
+    if req.auth_role not in ("employee", "hr_reviewer", "hr_leadership"):
+        raise HTTPException(
+            status_code=400,
+            detail="auth_role must be 'employee', 'hr_reviewer', or 'hr_leadership'.",
+        )
 
     email = _validate_email(req.email)
     _validate_password_strength(req.password)

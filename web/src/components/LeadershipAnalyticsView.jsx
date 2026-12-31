@@ -26,7 +26,7 @@ import {
   AlertOctagon
 } from 'lucide-react';
 
-const CHART_COLORS = ['#3A0F34', '#EAAA00', '#6B2D63', '#059669', '#D97706', '#475569'];
+const CHART_COLORS = ['#55456D', '#E4A88B', '#B69CE0', '#84A98C', '#D8A7B1', '#9C89B8'];
 
 export default function LeadershipAnalyticsView() {
   const [dashboard, setDashboard] = useState(null);
@@ -185,11 +185,11 @@ export default function LeadershipAnalyticsView() {
               <div className="h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={dashboard.conflict_hotspots || []}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#DDE3E8" />
-                    <XAxis dataKey="department" tick={{ fontSize: 11, fill: '#3A0F34' }} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#3A0F34' }} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#ECE1D4" />
+                    <XAxis dataKey="department" tick={{ fontSize: 11, fill: '#2A1F2D' }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#2A1F2D' }} />
                     <Tooltip />
-                    <Bar dataKey="count" name="Tickets" fill="#3A0F34" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="count" name="Tickets" fill="#55456D" radius={[8, 8, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -203,11 +203,11 @@ export default function LeadershipAnalyticsView() {
               <div className="h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={dashboard.avg_resolution_time_by_severity || []}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#DDE3E8" />
-                    <XAxis dataKey="severity" tick={{ fontSize: 11, fill: '#3A0F34' }} />
-                    <YAxis tick={{ fontSize: 11, fill: '#3A0F34' }} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#ECE1D4" />
+                    <XAxis dataKey="severity" tick={{ fontSize: 11, fill: '#2A1F2D' }} />
+                    <YAxis tick={{ fontSize: 11, fill: '#2A1F2D' }} />
                     <Tooltip />
-                    <Bar dataKey="avg_hours" name="Avg Hours" fill="#EAAA00" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="avg_hours" name="Avg Hours" fill="#E4A88B" radius={[8, 8, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -221,18 +221,18 @@ export default function LeadershipAnalyticsView() {
               <div className="h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={dashboard.escalation_rate_over_time || []}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#DDE3E8" />
-                    <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#3A0F34' }} />
-                    <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#3A0F34' }} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#ECE1D4" />
+                    <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#2A1F2D' }} />
+                    <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#2A1F2D' }} />
                     <Tooltip />
                     <Legend wrapperStyle={{ fontSize: 11 }} />
                     <Line
                       type="monotone"
                       dataKey="escalation_rate_pct"
                       name="Escalation Rate (%)"
-                      stroke="#3A0F34"
+                      stroke="#55456D"
                       strokeWidth={2.5}
-                      dot={{ fill: '#EAAA00', r: 4 }}
+                      dot={{ fill: '#E4A88B', r: 4 }}
                     />
                   </LineChart>
                 </ResponsiveContainer>

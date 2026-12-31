@@ -213,13 +213,21 @@ async def test_e2e_2_happy_path_ticket_approved_resolved_full_audit(clean_e2e_db
     await test_engine.dispose()
 
     assert verdict_payload["verdict"] == "eligible"
-    ticket_id = verdict_payload["ticket_id"]
-    assert ticket_id is not None
+    assert verdict_payload["ticket_id"] is None
+    assert verdict_payload["can_submit_ticket"] is True
+    conv_id = verdict_payload["conversation_id"]
     assert verdict_payload["severity"] in ("minor", "moderate", "severe")
     assert len(verdict_payload.get("cited_clause_refs", [])) >= 1
 
+    emp_headers = {"Authorization": f"Bearer {emp_token}"}
     hr_headers = {"Authorization": f"Bearer {hr_token}"}
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        # 0. Employee explicitly confirms raising the ticket to HR
+        sub_res = await client.post(f"/conversations/{conv_id}/submit-ticket", headers=emp_headers)
+        assert sub_res.status_code == 200, sub_res.text
+        ticket_id = sub_res.json()["ticket_id"]
+        assert ticket_id is not None
+
         # 1. Verify full detail view
         detail_res = await client.get(f"/tickets/{ticket_id}", headers=hr_headers)
         assert detail_res.status_code == 200, detail_res.text
@@ -282,8 +290,18 @@ async def test_e2e_3_escalation_sla_breach_fires_once(clean_e2e_db, monkeypatch)
     await test_engine.dispose()
 
     assert verdict_payload["verdict"] == "eligible"
-    ticket_id = verdict_payload["ticket_id"]
-    assert ticket_id is not None
+    assert verdict_payload["ticket_id"] is None
+    assert verdict_payload["can_submit_ticket"] is True
+    conv_id = verdict_payload["conversation_id"]
+
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        sub_res = await client.post(
+            f"/conversations/{conv_id}/submit-ticket",
+            headers={"Authorization": f"Bearer {emp_token}"},
+        )
+        assert sub_res.status_code == 200, sub_res.text
+        ticket_id = sub_res.json()["ticket_id"]
+        assert ticket_id is not None
 
     # Wait past the 2-second SLA deadline
     await asyncio.sleep(2.5)

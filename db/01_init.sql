@@ -89,8 +89,11 @@ CREATE TABLE IF NOT EXISTS conversations (
     company_id VARCHAR(64) NOT NULL DEFAULT 'COMP-ACME' REFERENCES companies(id) ON DELETE CASCADE,
     employee_id VARCHAR(64) NOT NULL,
     ticket_id VARCHAR(64),
+    title VARCHAR(200),
+    draft_ticket JSONB,
     transcript JSONB NOT NULL DEFAULT '[]'::jsonb,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Table 7: hr_decisions (Phase 4 Human Gate)

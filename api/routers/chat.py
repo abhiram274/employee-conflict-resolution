@@ -12,7 +12,7 @@ from typing import Dict, Any, Optional, Tuple
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, Query, Request, UploadFile, File, status
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.config import settings
@@ -30,6 +30,317 @@ EVIDENCE_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 logger = logging.getLogger("chat_router")
 router = APIRouter(tags=["Chat & Intake"])
+
+
+def _make_conversation_title(text: str) -> str:
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if not cleaned:
+        return "New Conversation"
+    if len(cleaned) <= 58:
+        return cleaned
+    return cleaned[:55].rstrip() + "..."
+
+
+@router.get("/conversations")
+async def list_my_conversations(
+    current_user: CurrentUser = Depends(require_role("employee", "hr_reviewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Return ONLY the authenticated user's own conversations, newest activity first.
+    Strict user-level and company-level isolation using the verified JWT identity.
+    """
+    rows = (
+        await db.execute(
+            select(Conversation)
+            .where(
+                Conversation.company_id == current_user.company_id,
+                Conversation.employee_id == current_user.id,
+            )
+            .order_by(desc(Conversation.updated_at), desc(Conversation.created_at))
+        )
+    ).scalars().all()
+
+    items = []
+    for c in rows:
+        transcript = c.transcript if isinstance(c.transcript, list) else []
+        first_user = next(
+            (m.get("content", "") for m in transcript if isinstance(m, dict) and m.get("role") == "user" and m.get("content")),
+            "",
+        )
+        last_msg = transcript[-1].get("content", "") if transcript and isinstance(transcript[-1], dict) else ""
+        items.append(
+            {
+                "id": c.id,
+                "title": c.title or _make_conversation_title(first_user),
+                "ticket_id": c.ticket_id,
+                "message_count": len(transcript),
+                "preview": re.sub(r"\s+", " ", last_msg)[:90],
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+                "updated_at": c.updated_at.isoformat() if c.updated_at else (c.created_at.isoformat() if c.created_at else None),
+            }
+        )
+    return {"count": len(items), "conversations": items}
+
+
+@router.post("/conversations", status_code=status.HTTP_201_CREATED)
+async def create_conversation(
+    current_user: CurrentUser = Depends(require_role("employee", "hr_reviewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a new empty conversation owned strictly by the authenticated user."""
+    conv_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc)
+    conv = Conversation(
+        id=conv_id,
+        company_id=current_user.company_id,
+        employee_id=current_user.id,
+        title="New Conversation",
+        transcript=[],
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(conv)
+    await db.commit()
+    return {
+        "id": conv_id,
+        "title": conv.title,
+        "ticket_id": None,
+        "message_count": 0,
+        "transcript": [],
+        "created_at": now.isoformat(),
+        "updated_at": now.isoformat(),
+    }
+
+
+@router.delete("/conversations/{conversation_id}")
+async def delete_conversation(
+    conversation_id: str,
+    current_user: CurrentUser = Depends(require_role("employee", "hr_reviewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a conversation ONLY if owned by the authenticated user in the same company."""
+    conv = (
+        await db.execute(
+            select(Conversation).where(
+                Conversation.id == conversation_id,
+                Conversation.company_id == current_user.company_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    if conv.employee_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You may only delete your own conversations.",
+        )
+    await db.delete(conv)
+    await db.commit()
+    return {"status": "deleted", "conversation_id": conversation_id}
+
+
+_CONFIRM_TICKET_PHRASES = {
+    "yes",
+    "yes please",
+    "yes, raise ticket",
+    "yes raise ticket",
+    "raise ticket",
+    "raise it",
+    "submit",
+    "submit ticket",
+    "yes, submit",
+    "yes submit",
+    "confirm",
+    "confirm ticket",
+    "please submit",
+    "submit to hr",
+    "raise ticket to hr",
+}
+
+_DECLINE_TICKET_PHRASES = {
+    "no",
+    "no thanks",
+    "no, thanks",
+    "no, just exploring",
+    "just exploring",
+    "don't raise",
+    "do not raise",
+    "cancel",
+    "not now",
+    "skip",
+}
+
+
+def _sla_hours_for_severity(severity: Optional[str]) -> float:
+    sla_hours_map = {
+        "severe": settings.SLA_HOURS_SEVERE,
+        "moderate": settings.SLA_HOURS_MODERATE,
+        "minor": settings.SLA_HOURS_MINOR,
+    }
+    return sla_hours_map.get((severity or "minor").lower(), settings.SLA_HOURS_MINOR)
+
+
+async def _create_ticket_from_draft(
+    session: AsyncSession,
+    conv: Conversation,
+    draft: Dict[str, Any],
+    employee_id: str,
+    company_id: str,
+) -> Tuple[str, datetime, float]:
+    """Create a formal HR Ticket from a conversation's confirmed draft_ticket."""
+    ticket_id = f"TCK-{str(uuid.uuid4())[:8].upper()}"
+    severity = draft.get("severity") or "moderate"
+    category = draft.get("category") or "Formal Policy Grievance"
+    ticket_summary = draft.get("summary") or "Employee conflict resolution inquiry"
+    active_pv_id = draft.get("policy_version_id") or "system_default"
+    ticket_metadata = draft.get("metadata_payload") or {}
+    node_trace = draft.get("node_trace") or []
+    cited_refs = draft.get("cited_clause_refs") or []
+    suggested_path = draft.get("suggested_path") or "Informal Conversation"
+    similar_cases = draft.get("similar_cases") or []
+    patterns_detected = draft.get("patterns_detected") or []
+
+    now_dt = datetime.now(timezone.utc)
+    ticket_sla_deadline = compute_sla_deadline(severity, now_dt)
+    ticket_embedding = embed_text(ticket_summary)
+
+    ticket = Ticket(
+        id=ticket_id,
+        company_id=company_id,
+        employee_id=employee_id,
+        status="in_review",
+        severity=severity,
+        category=category,
+        summary=ticket_summary,
+        policy_version_id=active_pv_id,
+        created_at=now_dt,
+        sla_deadline=ticket_sla_deadline,
+        embedding=ticket_embedding,
+        metadata_payload=ticket_metadata,
+    )
+    session.add(ticket)
+
+    conv.ticket_id = ticket_id
+    conv.draft_ticket = None
+    conv.updated_at = now_dt
+
+    for trace_item in node_trace:
+        node_name = trace_item.get("node", "agent")
+        session.add(
+            TicketEvent(
+                id=str(uuid.uuid4()),
+                company_id=company_id,
+                ticket_id=ticket_id,
+                event_type=f"pipeline_node_{node_name}",
+                actor_type="agent",
+                actor_id=trace_item.get("actor_id") or f"{node_name}_agent",
+                payload={
+                    "node": node_name,
+                    "timestamp": trace_item.get("timestamp"),
+                    "output": trace_item.get("output", {}),
+                },
+            )
+        )
+
+    session.add(
+        TicketEvent(
+            id=str(uuid.uuid4()),
+            company_id=company_id,
+            ticket_id=ticket_id,
+            event_type="ticket_assembled_phase3",
+            actor_type="agent",
+            actor_id="ticket_agent",
+            payload={
+                "verdict": "eligible",
+                "category": category,
+                "severity": severity,
+                "cited_clause_refs": cited_refs,
+                "suggested_path": suggested_path,
+                "similar_cases": [c.get("ticket_id") for c in similar_cases if isinstance(c, dict)],
+                "patterns": patterns_detected,
+                "confirmed_by_employee": True,
+            },
+        )
+    )
+    logger.info(f"Created confirmed ticket {ticket_id} ({severity}) for employee {employee_id}")
+    return ticket_id, ticket_sla_deadline, _sla_hours_for_severity(severity)
+
+
+@router.post("/conversations/{conversation_id}/submit-ticket")
+async def submit_conversation_ticket(
+    conversation_id: str,
+    current_user: CurrentUser = Depends(require_role("employee", "hr_reviewer")),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Explicit employee confirmation gate: submits a formal HR ticket ONLY after
+    the user confirms raising the eligible draft ticket from the conversation.
+    """
+    conv = (
+        await db.execute(
+            select(Conversation).where(
+                Conversation.id == conversation_id,
+                Conversation.company_id == current_user.company_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    if current_user.auth_role == "employee" and conv.employee_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You may only submit tickets for your own conversations.",
+        )
+
+    if conv.ticket_id:
+        existing_t = (
+            await db.execute(
+                select(Ticket).where(
+                    Ticket.id == conv.ticket_id,
+                    Ticket.company_id == current_user.company_id,
+                )
+            )
+        ).scalar_one_or_none()
+        return {
+            "status": "already_submitted",
+            "conversation_id": conv.id,
+            "ticket_id": conv.ticket_id,
+            "sla_deadline": existing_t.sla_deadline.isoformat() if existing_t and existing_t.sla_deadline else None,
+            "sla_hours": _sla_hours_for_severity(existing_t.severity if existing_t else "moderate"),
+        }
+
+    draft = conv.draft_ticket if isinstance(conv.draft_ticket, dict) else None
+    if not draft:
+        raise HTTPException(
+            status_code=400,
+            detail="No eligible draft ticket is pending confirmation for this conversation.",
+        )
+
+    ticket_id, sla_deadline, sla_hours = await _create_ticket_from_draft(
+        session=db,
+        conv=conv,
+        draft=draft,
+        employee_id=conv.employee_id,
+        company_id=current_user.company_id,
+    )
+    transcript = list(conv.transcript) if isinstance(conv.transcript, list) else []
+    transcript.append({
+        "role": "assistant",
+        "content": f"Your HR ticket **{ticket_id}** has been submitted to HR for review.",
+    })
+    conv.transcript = transcript
+    await db.commit()
+
+    return {
+        "status": "submitted",
+        "conversation_id": conv.id,
+        "ticket_id": ticket_id,
+        "sla_deadline": sla_deadline.isoformat() if sla_deadline else None,
+        "sla_hours": sla_hours,
+        "severity": draft.get("severity"),
+        "category": draft.get("category"),
+    }
 
 
 class HumanReviewRequest(BaseModel):
@@ -56,6 +367,7 @@ async def request_human_review(
     event_id = str(uuid.uuid4())
     audit_event = TicketEvent(
         id=event_id,
+        company_id=current_user.company_id,
         ticket_id=None,
         event_type="human_review_requested",
         actor_type="employee",
@@ -77,19 +389,68 @@ async def request_human_review(
     }
 
 
-def _save_evidence_bytes(original_filename: str, content: bytes, content_type: str) -> Dict[str, Any]:
-    EVIDENCE_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+ALLOWED_EVIDENCE_EXTENSIONS = {
+    ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+    ".txt", ".md", ".doc", ".docx", ".csv", ".log",
+}
+
+ALLOWED_EVIDENCE_MIME_PREFIXES = (
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/octet-stream",
+)
+
+
+def _save_evidence_bytes(
+    original_filename: str,
+    content: bytes,
+    content_type: str,
+    company_id: str,
+) -> Dict[str, Any]:
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(original_filename or "evidence.bin"))
+    ext = os.path.splitext(safe_name)[1].lower()
+    if ext not in ALLOWED_EVIDENCE_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"File type '{ext or 'unknown'}' is not allowed. "
+                f"Permitted types: {', '.join(sorted(ALLOWED_EVIDENCE_EXTENSIONS))}."
+            ),
+        )
+    normalized_ct = (content_type or "application/octet-stream").split(";")[0].strip().lower()
+    if normalized_ct and normalized_ct not in ALLOWED_EVIDENCE_MIME_PREFIXES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Content type '{normalized_ct}' is not permitted for evidence uploads.",
+        )
+
+    safe_company = re.sub(r"[^A-Za-z0-9_-]", "", company_id or "") or "default"
+    company_dir = (EVIDENCE_UPLOAD_DIR / safe_company).resolve()
+    if not company_dir.is_relative_to(EVIDENCE_UPLOAD_DIR.resolve()):
+        raise HTTPException(status_code=400, detail="Invalid company upload path.")
+    company_dir.mkdir(parents=True, exist_ok=True)
+
     file_id = str(uuid.uuid4())
     stored_name = f"{file_id}_{safe_name}"
-    dest = EVIDENCE_UPLOAD_DIR / stored_name
+    dest = (company_dir / stored_name).resolve()
+    if not dest.is_relative_to(company_dir):
+        raise HTTPException(status_code=400, detail="Invalid file destination.")
     dest.write_bytes(content)
     return {
         "id": file_id,
         "filename": stored_name,
         "original_name": safe_name,
         "size_bytes": len(content),
-        "content_type": content_type or "application/octet-stream",
+        "content_type": normalized_ct,
+        "company_id": safe_company,
     }
 
 
@@ -121,7 +482,12 @@ if _HAS_MULTIPART:
         content = await file.read()
         if len(content) > 15 * 1024 * 1024:
             raise HTTPException(status_code=400, detail="File exceeds 15 MB limit.")
-        return _save_evidence_bytes(file.filename or "evidence.bin", content, file.content_type or "application/octet-stream")
+        return _save_evidence_bytes(
+            file.filename or "evidence.bin",
+            content,
+            file.content_type or "application/octet-stream",
+            company_id=current_user.company_id,
+        )
 else:
     @router.post("/chat/upload-evidence")
     async def upload_evidence_file(
@@ -137,7 +503,7 @@ else:
         fname, fbytes, ftype = _parse_single_file_multipart(ct, body)
         if not fname or fbytes is None:
             raise HTTPException(status_code=400, detail="Form field 'file' is required.")
-        return _save_evidence_bytes(fname, fbytes, ftype)
+        return _save_evidence_bytes(fname, fbytes, ftype, company_id=current_user.company_id)
 
 
 @router.websocket("/ws/chat")
@@ -271,9 +637,120 @@ async def websocket_chat_endpoint(
                 if uploaded_files:
                     persisted_evidence["files"] = list(uploaded_files)
 
-            # Load or initialize conversation session
-            if not conversation_id:
+            # Load or initialize conversation session with strict ownership verification
+            if client_conv_id and client_conv_id != conversation_id:
+                async with AsyncSessionLocal() as conv_check_session:
+                    existing_c = (
+                        await conv_check_session.execute(
+                            select(Conversation).where(Conversation.id == client_conv_id)
+                        )
+                    ).scalar_one_or_none()
+                    if existing_c:
+                        if existing_c.company_id != ws_user.company_id or existing_c.employee_id != ws_user.id:
+                            await websocket.send_json({
+                                "type": "error",
+                                "data": "Access denied: you cannot open another user's conversation.",
+                            })
+                            continue
+                        conversation_id = existing_c.id
+                        message_history = list(existing_c.transcript) if isinstance(existing_c.transcript, list) else []
+                        session_ticket_id = existing_c.ticket_id
+                    else:
+                        conversation_id = client_conv_id
+            elif not conversation_id:
                 conversation_id = client_conv_id or str(uuid.uuid4())
+
+            # Check if user is confirming or declining a pending draft ticket on this conversation
+            normalized_msg = user_message.strip().lower()
+            requested_action = (payload.get("action") or "").strip().lower()
+            if conversation_id and not session_ticket_id:
+                async with AsyncSessionLocal() as draft_session:
+                    draft_conv = (
+                        await draft_session.execute(
+                            select(Conversation).where(
+                                Conversation.id == conversation_id,
+                                Conversation.company_id == ws_user.company_id,
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    pending_draft = (
+                        draft_conv.draft_ticket
+                        if draft_conv and isinstance(draft_conv.draft_ticket, dict) and not draft_conv.ticket_id
+                        else None
+                    )
+                    if pending_draft and (requested_action == "confirm_ticket" or normalized_msg in _CONFIRM_TICKET_PHRASES):
+                        message_history.append({"role": "user", "content": user_message})
+                        new_tid, new_sla_dl, new_sla_hrs = await _create_ticket_from_draft(
+                            session=draft_session,
+                            conv=draft_conv,
+                            draft=pending_draft,
+                            employee_id=employee_id,
+                            company_id=ws_user.company_id,
+                        )
+                        session_ticket_id = new_tid
+                        confirm_msg = (
+                            f"Your formal HR ticket **{new_tid}** has been submitted to HR for review "
+                            f"(Severity: **{(pending_draft.get('severity') or 'moderate').upper()}**, "
+                            f"Category: **{pending_draft.get('category') or 'Formal Policy Grievance'}**)."
+                        )
+                        message_history.append({"role": "assistant", "content": confirm_msg})
+                        draft_conv.transcript = message_history
+                        await draft_session.commit()
+
+                        await websocket.send_json({"type": "stream_start"})
+                        await websocket.send_json({"type": "token", "data": confirm_msg})
+                        await websocket.send_json({"type": "stream_end"})
+                        await websocket.send_json({
+                            "type": "verdict",
+                            "conversation_id": conversation_id,
+                            "is_clarifying": False,
+                            "verdict": "eligible",
+                            "ticket_id": new_tid,
+                            "can_submit_ticket": False,
+                            "awaiting_ticket_confirmation": False,
+                            "sla_deadline": new_sla_dl.isoformat() if new_sla_dl else None,
+                            "sla_hours": new_sla_hrs,
+                            "category": pending_draft.get("category"),
+                            "severity": pending_draft.get("severity"),
+                            "cited_clause_refs": pending_draft.get("cited_clause_refs", []),
+                            "retrieved_chunks": persisted_retrieved_chunks,
+                            "final_summary": pending_draft.get("summary"),
+                            "full_text": confirm_msg,
+                        })
+                        continue
+
+                    if pending_draft and (requested_action == "decline_ticket" or normalized_msg in _DECLINE_TICKET_PHRASES):
+                        message_history.append({"role": "user", "content": user_message})
+                        decline_msg = (
+                            "Understood — no ticket has been submitted to HR. "
+                            "If you change your mind, you can click **Yes, Raise Ticket to HR** below or reply **Yes, raise ticket** anytime."
+                        )
+                        message_history.append({"role": "assistant", "content": decline_msg})
+                        draft_conv.transcript = message_history
+                        draft_conv.updated_at = datetime.now(timezone.utc)
+                        await draft_session.commit()
+
+                        await websocket.send_json({"type": "stream_start"})
+                        await websocket.send_json({"type": "token", "data": decline_msg})
+                        await websocket.send_json({"type": "stream_end"})
+                        await websocket.send_json({
+                            "type": "verdict",
+                            "conversation_id": conversation_id,
+                            "is_clarifying": False,
+                            "verdict": "eligible",
+                            "ticket_id": None,
+                            "can_submit_ticket": True,
+                            "awaiting_ticket_confirmation": True,
+                            "sla_deadline": None,
+                            "sla_hours": _sla_hours_for_severity(pending_draft.get("severity")),
+                            "category": pending_draft.get("category"),
+                            "severity": pending_draft.get("severity"),
+                            "cited_clause_refs": pending_draft.get("cited_clause_refs", []),
+                            "retrieved_chunks": persisted_retrieved_chunks,
+                            "final_summary": pending_draft.get("summary"),
+                            "full_text": decline_msg,
+                        })
+                        continue
 
             # Append user message
             message_history.append({"role": "user", "content": user_message})
@@ -369,6 +846,14 @@ async def websocket_chat_endpoint(
             if verdict == "eligible" and evidence_question:
                 explanation = f"{explanation}\n\n---\n**Investigation Checklist Follow-up:**\n{evidence_question}"
 
+            if not is_clarifying and verdict == "eligible" and not session_ticket_id:
+                explanation = (
+                    f"{explanation}\n\n---\n**Confirm HR Ticket Submission:**\n"
+                    f"This issue is eligible to be raised as a formal HR ticket. "
+                    f"Would you like to submit this ticket to HR now? "
+                    f"Click **Yes, Raise Ticket to HR** below or reply **Yes, raise ticket** to submit."
+                )
+
             # Append assistant response to memory
             message_history.append({"role": "assistant", "content": explanation})
 
@@ -413,13 +898,22 @@ async def websocket_chat_endpoint(
                     new_conv = None
 
                     if existing_conv:
+                        if existing_conv.employee_id != employee_id and ws_user.auth_role == "employee":
+                            raise HTTPException(status_code=403, detail="Conversation ownership violation.")
                         existing_conv.transcript = message_history
+                        existing_conv.updated_at = datetime.now(timezone.utc)
+                        if not existing_conv.title or existing_conv.title == "New Conversation":
+                            existing_conv.title = _make_conversation_title(user_message)
                     else:
+                        now_conv = datetime.now(timezone.utc)
                         new_conv = Conversation(
                             id=conversation_id,
                             company_id=ws_user.company_id,
                             employee_id=employee_id,
-                            transcript=message_history
+                            title=_make_conversation_title(user_message),
+                            transcript=message_history,
+                            created_at=now_conv,
+                            updated_at=now_conv,
                         )
                         session.add(new_conv)
 
@@ -468,70 +962,24 @@ async def websocket_chat_endpoint(
                             }
 
                             if not session_ticket_id:
-                                # Create ticket once for this eligible conversation
-                                ticket_id = f"TCK-{str(uuid.uuid4())[:8].upper()}"
-                                session_ticket_id = ticket_id
-                                now_dt = datetime.now(timezone.utc)
-                                ticket_sla_deadline = compute_sla_deadline(severity, now_dt)
-                                ticket = Ticket(
-                                    id=ticket_id,
-                                    company_id=ws_user.company_id,
-                                    employee_id=employee_id,
-                                    status="in_review",
-                                    severity=severity,
-                                    category=category,
-                                    summary=ticket_summary,
-                                    policy_version_id=active_pv_id,
-                                    created_at=now_dt,
-                                    sla_deadline=ticket_sla_deadline,
-                                    embedding=ticket_embedding,
-                                    metadata_payload=ticket_metadata
-                                )
-                                session.add(ticket)
-
+                                # Store assembled draft on conversation; wait for explicit employee confirmation before creating HR ticket
+                                draft_payload = {
+                                    "severity": severity,
+                                    "category": category,
+                                    "summary": ticket_summary,
+                                    "policy_version_id": active_pv_id,
+                                    "metadata_payload": ticket_metadata,
+                                    "node_trace": final_state.get("node_trace", []),
+                                    "cited_clause_refs": cited_refs,
+                                    "suggested_path": suggested_path,
+                                    "similar_cases": similar_cases,
+                                    "patterns_detected": patterns_detected,
+                                }
                                 if existing_conv:
-                                    existing_conv.ticket_id = ticket_id
+                                    existing_conv.draft_ticket = draft_payload
                                 elif new_conv:
-                                    new_conv.ticket_id = ticket_id
-
-                                # Persist ordered per-node agent trace linked to the new ticket_id (append-only)
-                                for trace_item in final_state.get("node_trace", []):
-                                    node_name = trace_item.get("node", "agent")
-                                    session.add(
-                                        TicketEvent(
-                                            id=str(uuid.uuid4()),
-                                            company_id=ws_user.company_id,
-                                            ticket_id=ticket_id,
-                                            event_type=f"pipeline_node_{node_name}",
-                                            actor_type="agent",
-                                            actor_id=trace_item.get("actor_id") or f"{node_name}_agent",
-                                            payload={
-                                                "node": node_name,
-                                                "timestamp": trace_item.get("timestamp"),
-                                                "output": trace_item.get("output", {}),
-                                            },
-                                        )
-                                    )
-
-                                event = TicketEvent(
-                                    id=str(uuid.uuid4()),
-                                    company_id=ws_user.company_id,
-                                    ticket_id=ticket_id,
-                                    event_type="ticket_assembled_phase3",
-                                    actor_type="agent",
-                                    actor_id="ticket_agent",
-                                    payload={
-                                        "verdict": "eligible",
-                                        "category": category,
-                                        "severity": severity,
-                                        "cited_clause_refs": cited_refs,
-                                        "suggested_path": suggested_path,
-                                        "similar_cases": [c.get("ticket_id") for c in similar_cases],
-                                        "patterns": patterns_detected
-                                    }
-                                )
-                                session.add(event)
-                                logger.info(f"Phase 3 completed: Created ticket {ticket_id} ({severity}) for employee {employee_id}")
+                                    new_conv.draft_ticket = draft_payload
+                                logger.info(f"Assembled eligible draft ticket for conversation {conversation_id}; awaiting employee confirmation.")
                             else:
                                 # Update existing ticket with newly gathered evidence & summary
                                 t_stmt = select(Ticket).where(Ticket.id == session_ticket_id)
@@ -594,6 +1042,8 @@ async def websocket_chat_endpoint(
                 "problem_solver_triggered": problem_solver_triggered,
                 "scoring": get_scoring_config(),
                 "ticket_id": ticket_id,
+                "can_submit_ticket": bool(not is_clarifying and verdict == "eligible" and not ticket_id),
+                "awaiting_ticket_confirmation": bool(not is_clarifying and verdict == "eligible" and not ticket_id),
                 "sla_deadline": ticket_sla_deadline.isoformat() if ticket_sla_deadline else None,
                 "sla_hours": ticket_sla_hours if verdict == "eligible" else None,
                 "turns_count": turns_count,

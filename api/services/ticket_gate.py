@@ -105,7 +105,10 @@ async def record_hr_decision_service(
             detail=f"Invalid decision '{decision}'. Must be one of: {', '.join(VALID_DECISIONS)}.",
         )
 
-    t_stmt = select(Ticket).where(Ticket.id == ticket_id)
+    t_stmt = select(Ticket).where(
+        Ticket.id == ticket_id,
+        Ticket.company_id == reviewer.company_id,
+    )
     t_res = await db.execute(t_stmt)
     ticket = t_res.scalar_one_or_none()
     if not ticket:
@@ -144,6 +147,7 @@ async def record_hr_decision_service(
 
     event = TicketEvent(
         id=str(uuid.uuid4()),
+        company_id=ticket.company_id,
         ticket_id=ticket_id,
         event_type="hr_decision_recorded",
         actor_type="hr_reviewer",
@@ -172,7 +176,10 @@ async def resolve_ticket_service(
     Transitions a ticket to 'resolved' ONLY if a matching approved/modified
     row exists in hr_decisions (enforced here and by DB trigger).
     """
-    t_stmt = select(Ticket).where(Ticket.id == ticket_id)
+    t_stmt = select(Ticket).where(
+        Ticket.id == ticket_id,
+        Ticket.company_id == actor.company_id,
+    )
     t_res = await db.execute(t_stmt)
     ticket = t_res.scalar_one_or_none()
     if not ticket:
@@ -187,6 +194,7 @@ async def resolve_ticket_service(
 
     event = TicketEvent(
         id=str(uuid.uuid4()),
+        company_id=ticket.company_id,
         ticket_id=ticket_id,
         event_type="ticket_resolved",
         actor_type=actor.auth_role,
@@ -215,7 +223,10 @@ async def execute_downstream_action_service(
     Executes any downstream HR action (e.g., dispatch_mediation, assign_investigator)
     ONLY after verifying a matching hr_decisions row exists.
     """
-    t_stmt = select(Ticket).where(Ticket.id == ticket_id)
+    t_stmt = select(Ticket).where(
+        Ticket.id == ticket_id,
+        Ticket.company_id == actor.company_id,
+    )
     t_res = await db.execute(t_stmt)
     ticket = t_res.scalar_one_or_none()
     if not ticket:
@@ -225,6 +236,7 @@ async def execute_downstream_action_service(
 
     event = TicketEvent(
         id=str(uuid.uuid4()),
+        company_id=ticket.company_id,
         ticket_id=ticket_id,
         event_type="downstream_action_executed",
         actor_type=actor.auth_role,

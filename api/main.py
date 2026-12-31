@@ -49,6 +49,9 @@ async def lifespan(app: FastAPI):
             await conn.execute(text("ALTER TABLE employees ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255);"))
             await conn.execute(text("ALTER TABLE tickets ADD COLUMN IF NOT EXISTS is_escalated BOOLEAN NOT NULL DEFAULT FALSE;"))
             await conn.execute(text("ALTER TABLE tickets ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMP WITH TIME ZONE;"))
+            await conn.execute(text("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS title VARCHAR(200);"))
+            await conn.execute(text("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP;"))
+            await conn.execute(text("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS draft_ticket JSONB;"))
             await conn.execute(text("""
                 CREATE OR REPLACE FUNCTION enforce_human_gate_on_resolve()
                 RETURNS TRIGGER AS $$
@@ -103,6 +106,13 @@ async def lifespan(app: FastAPI):
             )
             existing_admin = admin_res.scalar_one_or_none()
             if not existing_admin:
+                admin_password = (settings.ADMIN_DEFAULT_PASSWORD or "").strip()
+                if not admin_password:
+                    if settings.ENVIRONMENT.strip().lower() == "production":
+                        raise RuntimeError(
+                            "ADMIN_DEFAULT_PASSWORD must be configured in production to bootstrap the admin account."
+                        )
+                    admin_password = "Admin@2026"
                 session.add(
                     Employee(
                         id="ADMIN001",
@@ -112,16 +122,13 @@ async def lifespan(app: FastAPI):
                         department="Administration",
                         role="Platform Administrator",
                         auth_role="admin",
-                        password_hash=hash_password("Admin@2026"),
+                        password_hash=hash_password(admin_password),
                     )
                 )
+                logger.info("Bootstrapped default Platform Admin account (admin@resolvai.com).")
             else:
-                existing_admin.email = "admin@resolvai.com"
-                existing_admin.auth_role = "admin"
-                existing_admin.company_id = "COMP-RESOLVAI"
-                existing_admin.password_hash = hash_password("Admin@2026")
+                logger.info("Platform Admin account already exists; preserving existing password hash.")
             await session.commit()
-            logger.info("Verified default Platform Admin account (admin@resolvai.com).")
     except Exception as e:
         logger.warning(f"Admin account seeding skipped or deferred: {e}")
 
